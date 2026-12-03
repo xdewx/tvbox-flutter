@@ -4,12 +4,12 @@ TVBox 的独立 Flutter 实现，支持 Android、iOS 和 Linux。要求 Flutter
 
 ## 配置导入
 
-首页可粘贴配置 JSON、输入 HTTPS 配置 URL，或从设备选择 JSON 文件。支持：
+首页可粘贴配置 JSON、输入 HTTP 或 HTTPS 配置 URL，或从设备选择 JSON 文件。导入接受任意整数 `type` 和有效的 `api` URI 引用。浏览和播放支持以下数据源：
 
-- TVBox `type: 1` HTTPS JSON API，常用 `ac=list`、`ac=detail&ids=...` 和 `class`、`list`、`vod_*` 字段。
+- TVBox HTTP 或 HTTPS JSON API，常用 `ac=list`、`ac=detail&ids=...` 和 `class`、`list`、`vod_*` 字段。媒体播放地址须使用 HTTPS。
 - Android IPA-366 的 51cg v4 配置：`key=51cg`、`type=3`、`api` 路径以 `/51cg-v4.js` 结尾。Flutter 用固定域名上的 Dart 适配器读取分类、文章卡片和 `.dplayer[data-config]` 中的 HTTPS HLS 地址，不执行配置中的远程 JS。
 
-配置 URL 默认执行标准 HTTPS 证书验证。导入弹窗的“仅本次允许不受信任证书”默认关闭，只作用于本次输入的 HTTPS 配置 URL，请求结束后不保存。启用例外时拒绝重定向，常规导入只接受同源重定向。数据源 API、51cg 页面、媒体播放、下载和其他请求均独立处理，配置导入选项不会传给这些请求。自制 fixture 可用于测试，不需要访问真实媒体。
+常规配置请求可在 HTTP 和 HTTPS URL 之间重定向。HTTPS 默认执行标准证书验证。导入弹窗的“仅本次允许不受信任证书”默认关闭，只作用于本次输入的 HTTPS 配置 URL，请求结束后不保存。启用例外时拒绝重定向。数据源 API、51cg 页面、媒体播放和下载各自处理请求。自制 fixture 可用于测试。
 
 Android 使用 Media3 ExoPlayer 和原生 SurfaceView。松开进度条后跳转，遥控器左右键每次移动 10 秒。直播、时长未知或媒体不支持跳转时，进度条禁用。Linux 和 iOS 使用 MediaKit，原生在线取流的证书和 HTTPS 重定向策略仍待确定。
 

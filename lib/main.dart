@@ -83,15 +83,15 @@ class _TvboxHomeState extends State<TvboxHome> {
 
   Future<void> _load() async {
     try {
-      sources = await sourcesRepo.listSources();
+      final savedSources = await sourcesRepo.listSources();
       favorites = await library.favorites();
       history = await library.history();
       downloadJobs = await downloads.jobs();
       offline = await downloads.offlineMedia();
-      if (sources.isNotEmpty) {
-        activeSource = sources.first;
-        categories = await catalogRepo.categories(activeSource!);
-        await _loadItems();
+      if (!mounted) return;
+      sources = savedSources;
+      if (savedSources.isNotEmpty) {
+        await _selectSource(savedSources.first);
       }
     } catch (e) {
       error = _message(e);
@@ -99,18 +99,62 @@ class _TvboxHomeState extends State<TvboxHome> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _selectSource(SourceConfig source) async {
+    setState(() {
+      activeSource = source;
+      categoryId = '';
+      categories = [];
+      items = [];
+      loading = true;
+      error = '';
+    });
+    try {
+      final loadedCategories = await catalogRepo.categories(source);
+      if (!mounted || activeSource != source) return;
+      categories = loadedCategories;
+      await _loadItems();
+    } catch (e) {
+      if (!mounted || activeSource != source) return;
+      setState(() {
+        error = _message(e);
+        loading = false;
+      });
+    }
+  }
+
   Future<void> _loadItems() async {
-    if (activeSource == null) return;
+    final source = activeSource;
+    if (source == null) return;
+    final requestedCategory = categoryId;
     setState(() {
       loading = true;
       error = '';
     });
     try {
-      items = await catalogRepo.items(activeSource!, categoryId: categoryId);
+      final loadedItems = await catalogRepo.items(
+        source,
+        categoryId: requestedCategory,
+      );
+      if (!mounted ||
+          activeSource != source ||
+          categoryId != requestedCategory) {
+        return;
+      }
+      setState(() {
+        items = loadedItems;
+        loading = false;
+      });
     } catch (e) {
-      error = _message(e);
+      if (!mounted ||
+          activeSource != source ||
+          categoryId != requestedCategory) {
+        return;
+      }
+      setState(() {
+        error = _message(e);
+        loading = false;
+      });
     }
-    if (mounted) setState(() => loading = false);
   }
 
   Future<void> _import() async {
@@ -130,7 +174,7 @@ class _TvboxHomeState extends State<TvboxHome> {
                   TextField(
                     controller: _urlController,
                     decoration: const InputDecoration(
-                      labelText: '配置 URL',
+                      labelText: '配置 URL（HTTP 或 HTTPS）',
                       hintText: 'https://example.com/config.json',
                     ),
                   ),
@@ -140,9 +184,7 @@ class _TvboxHomeState extends State<TvboxHome> {
                     onChanged: (value) =>
                         setDialogState(() => allowUntrustedCertificate = value),
                     title: const Text('仅本次允许不受信任证书'),
-                    subtitle: const Text(
-                      '仅用于上方配置 URL。只在确认信任该服务器时开启；不会影响 API、播放或下载请求。',
-                    ),
+                    subtitle: const Text('仅用于本次 HTTPS 配置请求。请在确认信任该服务器时开启。'),
                   ),
                   if (importError.isNotEmpty)
                     Padding(
@@ -449,12 +491,8 @@ class _TvboxHomeState extends State<TvboxHome> {
                                   ),
                                 )
                                 .toList(),
-                            onChanged: (s) async {
-                              if (s == null) return;
-                              activeSource = s;
-                              categoryId = '';
-                              categories = await catalogRepo.categories(s);
-                              await _loadItems();
+                            onChanged: (source) {
+                              if (source != null) _selectSource(source);
                             },
                           ),
                         if (activeSource?.searchable == true)

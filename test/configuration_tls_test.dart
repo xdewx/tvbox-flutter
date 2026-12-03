@@ -3,10 +3,54 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/io_client.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tvbox_flutter/data/repositories.dart';
 import 'package:tvbox_flutter/domain/models.dart';
 
 void main() {
+  test('downloads and saves a configuration from an HTTP URL', () async {
+    SharedPreferences.setMockInitialValues({});
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      request.response.write('''
+        {"sites":[{"key":"fixture","type":1,
+          "api":"https://catalog.example/api.php"}]}
+      ''');
+      unawaited(request.response.close());
+    });
+    final uri = Uri.http('127.0.0.1:${server.port}', '/feeds/config.json');
+    final repository = LocalSourceRepository();
+
+    await repository.importConfiguration(
+      await repository.fetchConfiguration(uri),
+    );
+
+    expect((await repository.listSources()).single.key, 'fixture');
+  });
+
+  test('follows a configuration redirect to a different HTTP origin', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final destination = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => destination.close(force: true));
+    final target = Uri.http('127.0.0.1:${destination.port}', '/feed.json');
+    server.listen((request) {
+      unawaited(request.response.redirect(target));
+    });
+    destination.listen((request) {
+      request.response.write('{"fixture":"redirected"}');
+      unawaited(request.response.close());
+    });
+
+    expect(
+      await LocalSourceRepository().fetchConfiguration(
+        Uri.http('127.0.0.1:${server.port}', '/config.json'),
+      ),
+      '{"fixture":"redirected"}',
+    );
+  });
+
   test(
     'configuration URL rejects an untrusted certificate by default',
     () async {
@@ -58,7 +102,7 @@ void main() {
           isA<HttpException>().having(
             (error) => error.message,
             'message',
-            contains('拒绝跨源重定向'),
+            contains('不跟随重定向'),
           ),
         ),
       );

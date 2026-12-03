@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:tvbox_flutter/data/repositories.dart';
 import 'package:tvbox_flutter/domain/models.dart';
@@ -85,25 +86,137 @@ void main() {
           {"key":"51cg","name":"51cg（用户自选）","type":3,
            "api":"https://lgs-rustfs.self-hosted.top/tvbox/sources/51cg-v4.js",
            "searchable":1,"quickSearch":1,"filterable":0},
-          {"key":"unsupported","type":0,"api":"https://example.com/xml"}
+          {"key":"xml","type":0,"api":"https://example.com/xml"},
+          {"key":"custom","type":99,"api":"https://example.com/custom"}
         ]}
       ''');
 
-      expect(catalog.sources, hasLength(1));
-      expect(catalog.sources.single.key, '51cg');
-      expect(catalog.sources.single.type, 3);
-      expect(catalog.sources.single.searchable, isTrue);
+      expect(catalog.sources.map((source) => source.type), [3, 0, 99]);
+      expect(catalog.sources.first.key, '51cg');
+      expect(catalog.sources.first.searchable, isTrue);
     });
 
-    test('rejects insecure 51cg script URLs', () {
-      expect(
-        () => SourceCatalog.fromJson('''
-          {"sites":[{"key":"51cg","type":3,
-            "api":"http://example.com/51cg-v4.js"}]}
-        '''),
-        throwsFormatException,
-      );
+    test('persists HTTP and custom source API references', () async {
+      SharedPreferences.setMockInitialValues({});
+      final repository = LocalSourceRepository();
+      await repository.importConfiguration('''
+        {"sites":[
+          {"key":"http","type":1,"api":"http://catalog.example:8080/api.php"},
+          {"key":"custom","type":3,"api":"csp_Custom"},
+          {"key":"relative","type":1,"api":"./feeds/catalog.json"},
+          {"key":"scheme","type":1,"api":"custom://catalog/feed"}
+        ]}
+      ''');
+
+      final reloaded = await repository.listSources();
+      expect(reloaded.map((source) => source.api.toString()), [
+        'http://catalog.example:8080/api.php',
+        'csp_Custom',
+        'feeds/catalog.json',
+        'custom://catalog/feed',
+      ]);
+      expect(reloaded.map((source) => source.type), [1, 3, 1, 1]);
     });
+
+    test('only persists valid sites in mixed configurations', () async {
+      SharedPreferences.setMockInitialValues({});
+      await LocalSourceRepository().importConfiguration('''
+        {"sites":[
+          {"key":"placeholder","type":3},
+          {"key":"legacy","type":1,"api":"https://catalog.example/api.php"},
+          {"type":1,"api":"https://catalog.example/no-key"},
+          {"key":"blank-api","api":"  "},
+          {"key":"custom","type":99,"api":"custom://catalog/feed"},
+          {"key":"boolean-false","type":3,"api":false},
+          {"key":"relative-false","type":-8,"api":"false"},
+          {"key":"boolean-true","type":3,"api":true},
+          {"key":"relative-true","type":4,"api":"true"},
+          {"key":"broken-uri","api":"http://["},
+          {"key":"  ","api":"https://catalog.example/blank-key"},
+          {"key":"http","type":0,"api":"http://catalog.example/list"}
+        ]}
+      ''');
+      await (await SharedPreferences.getInstance()).reload();
+
+      final reloaded = await LocalSourceRepository().listSources();
+      expect(reloaded.map((source) => source.key), [
+        'legacy',
+        'custom',
+        'relative-false',
+        'relative-true',
+        'http',
+      ]);
+      expect(reloaded.map((source) => source.type), [1, 99, -8, 4, 0]);
+      expect(reloaded.map((source) => source.api.toString()), [
+        'https://catalog.example/api.php',
+        'custom://catalog/feed',
+        'false',
+        'true',
+        'http://catalog.example/list',
+      ]);
+    });
+
+    test('keeps saved sites when all new sites are invalid', () async {
+      SharedPreferences.setMockInitialValues({});
+      final repository = LocalSourceRepository();
+      await repository.importConfiguration('''
+        {"sites":[{"key":"saved","api":"https://catalog.example/api.php"}]}
+      ''');
+      final saved = (await repository.listSources()).single.toJson();
+      final preferences = await SharedPreferences.getInstance();
+
+      const invalidConfigurations = [
+        '''
+          {"sites":[
+            {"key":"placeholder","type":3},
+            {"api":"https://catalog.example/no-key"},
+            {"key":"broken-uri","api":"http://["}
+          ]}
+        ''',
+        '{"sites":[{"key":"boolean-false","type":3,"api":false}]}',
+      ];
+      for (final invalid in invalidConfigurations) {
+        await expectLater(
+          repository.importConfiguration(invalid),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              '配置中没有可导入的数据源',
+            ),
+          ),
+        );
+        await preferences.reload();
+        final reloaded = (await LocalSourceRepository().listSources()).single;
+        expect(reloaded.toJson(), saved);
+      }
+    });
+
+    test(
+      'uses the configured HTTP JSON API for a non-51cg type=3 source',
+      () async {
+        final source = SourceCatalog.fromJson('''
+        {"sites":[{"key":"custom","type":3,
+          "api":"http://catalog.example:8080/api.php"}]}
+      ''').sources.single;
+        final client = MockClient((request) async {
+          if (request.url.toString() !=
+              'http://catalog.example:8080/api.php?ac=list') {
+            return http.Response('Unexpected API URL', 404);
+          }
+          return http.Response(
+            '{"class":[{"type_id":7,"type_name":"Fixture category"}]}',
+            200,
+          );
+        });
+        addTearDown(client.close);
+
+        final categories = await TvboxJsonCatalogRepository(client)
+            .categories(source);
+
+        expect(categories.single.name, 'Fixture category');
+      },
+    );
 
     test(
       'maps 51cg categories, article cards, and HLS detail contract',
