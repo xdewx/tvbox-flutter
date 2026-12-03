@@ -18,28 +18,35 @@ class SourceConfig {
   final bool searchable;
   final List<Category> categories;
 
+  bool get is51cgV4 =>
+      type == 3 && key == '51cg' && api.path.endsWith('/51cg-v4.js');
+
   factory SourceConfig.fromJson(Map<String, dynamic> json) {
-    final api = Uri.tryParse('${json['api'] ?? ''}');
-    final type = json['type'] is int ? json['type'] as int : 1;
-    if ('${json['key'] ?? ''}'.trim().isEmpty ||
-        api == null ||
-        !api.hasAuthority ||
-        api.scheme != 'https' ||
-        !isSupported(type, '${json['key']}', api)) {
-      throw const FormatException('仅支持 HTTPS 的 TVBox type=1 JSON 源和 51cg v4 源');
+    final source = _tryFromJson(json);
+    if (source == null) {
+      throw const FormatException('数据源需包含有效的 key 和 api');
     }
+    return source;
+  }
+
+  static SourceConfig? _tryFromJson(Map<String, dynamic> json) {
+    final key = '${json['key'] ?? ''}';
+    final apiText = json['api'];
+    if (key.trim().isEmpty || apiText is! String || apiText.trim().isEmpty) {
+      return null;
+    }
+    final api = Uri.tryParse(apiText);
+    if (api == null) return null;
+
+    final type = json['type'];
     return SourceConfig(
-      key: '${json['key']}',
-      name: '${json['name'] ?? json['key']}',
+      key: key,
+      name: '${json['name'] ?? key}',
       api: api,
-      type: type,
+      type: type is int ? type : 1,
       searchable: json['searchable'] != 0,
     );
   }
-
-  static bool isSupported(int type, String key, Uri api) =>
-      type == 1 ||
-      (type == 3 && key == '51cg' && api.path.endsWith('/51cg-v4.js'));
 
   Map<String, Object?> toJson() => {
     'key': key,
@@ -60,16 +67,11 @@ class SourceCatalog {
     }
     final sources = (root['sites'] as List)
         .whereType<Map<String, dynamic>>()
-        .where((site) {
-          final api = Uri.tryParse('${site['api'] ?? ''}');
-          final type = site['type'] is int ? site['type'] as int : 1;
-          return api != null &&
-              SourceConfig.isSupported(type, '${site['key'] ?? ''}', api);
-        })
-        .map(SourceConfig.fromJson)
+        .map(SourceConfig._tryFromJson)
+        .nonNulls
         .toList();
     if (sources.isEmpty) {
-      throw const FormatException('配置中没有可用的 JSON 数据源');
+      throw const FormatException('配置中没有可导入的数据源');
     }
     return SourceCatalog(sources);
   }
