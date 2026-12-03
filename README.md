@@ -13,23 +13,40 @@ TVBox 的独立 Flutter 实现，支持 Android、iOS 和 Linux。要求 Flutter
 
 Android 使用 Media3 ExoPlayer 和原生 SurfaceView。松开进度条后跳转，遥控器左右键每次移动 10 秒。直播、时长未知或媒体不支持跳转时，进度条禁用。Linux 和 iOS 使用 MediaKit，原生在线取流的证书和 HTTPS 重定向策略仍待确定。
 
-## 构建
+## 本地构建
 
-从仓库根目录执行：
+CI 使用 Flutter 3.47.7。从仓库根目录运行依赖解析、静态检查和测试。
 
 ```sh
-flutter pub get
-flutter analyze
-flutter test
-flutter build apk --release --split-per-abi --target-platform android-arm64,android-x64
-flutter build linux --release
+flutter pub get --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub
 ```
-
-Android 产物位于 `build/app/outputs/flutter-apk/`，分别为 `app-arm64-v8a-release.apk` 和 `app-x86_64-release.apk`。当前 Gradle release 配置使用 Flutter 模板的 debug 签名，供侧载验收。Linux x64 产物位于 `build/linux/x64/release/bundle/`，需保留整个目录。
 
 `flutter test` 中 HTTPS 证书边界测试会调用 PATH 中的 `openssl` 临时生成自签名测试证书；证书和私钥只写入系统临时目录，测试结束时删除，不输出其内容。
 
-Linux 构建需要 Flutter Linux 桌面依赖（clang、CMake、Ninja、GTK development headers）和 `libmpv-dev`。Ubuntu/Debian 主机可通过系统包管理器安装 `libmpv-dev` 后执行 `flutter build linux --release`。没有系统安装权限时，可把兼容当前发行版/架构的 deb 解包到项目内目录；下面是本轮 Ubuntu 26.04 x86_64 验证过的命令：
+### Android
+
+使用 JDK 17、Android SDK 36、Build Tools 36.0.0 和 NDK 28.2.13676358。
+
+```sh
+flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64,android-x64
+```
+
+`build/app/outputs/flutter-apk/` 中的 `app-arm64-v8a-release.apk` 和 `app-x86_64-release.apk` 使用 Gradle 的 debug 签名，适用于侧载验收。
+
+### Linux x64
+
+在 Ubuntu 上安装 CI 使用的系统依赖，再构建 Linux x64。
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev
+flutter build linux --release --no-pub
+```
+
+没有系统安装权限时，可将兼容当前发行版和架构的 deb 解包到项目目录。以下命令适用于已验证的 Ubuntu 26.04 x86_64 环境。
 
 ```sh
 mkdir -p .linux-deps/root
@@ -43,18 +60,33 @@ sed -i "s|^prefix=/usr$|prefix=$PWD/.linux-deps/root/usr|" "$mpv_pc"
 PKG_CONFIG_PATH="$PWD/.linux-deps/root/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig" \
 LD_LIBRARY_PATH="$PWD/.linux-deps/root/usr/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu" \
 LIBRARY_PATH="$PWD/.linux-deps/root/usr/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu" \
-flutter build linux --release
+flutter build linux --release --no-pub
 ```
 
-本地 `mpv.pc` 移除了仅适用于静态依赖枚举的 `Requires.private`；共享库本身仍由 `libmpv.so.2` 的动态依赖表关联。打包后的 Linux bundle 仍依赖系统可加载 `libmpv.so.2`；在用户目录运行时也需将解包目录加入 `LD_LIBRARY_PATH`，或在目标机安装系统包。此方法只验证当前 x86_64 Ubuntu 主机，其他发行版需下载匹配本机 ABI 的包。
+本地 `mpv.pc` 移除了仅适用于静态依赖枚举的 `Requires.private`；共享库本身仍由 `libmpv.so.2` 的动态依赖表关联。产物位于 `build/linux/x64/release/bundle/`，运行时需保留整个目录，并确保系统能加载 `libmpv.so.2`。在用户目录运行时，将解包目录加入 `LD_LIBRARY_PATH`，或在目标机安装系统的 libmpv 包。其他发行版需下载匹配本机 ABI 的包。
 
-iOS 模拟器构建可在 macOS/Xcode 上运行。GitHub Actions 的 Flutter iOS simulator build 也从仓库根目录执行此命令：
+### iOS 模拟器
+
+在 macOS/Xcode 上从仓库根目录运行模拟器编译。
 
 ```sh
-flutter build ios --simulator --no-codesign
+flutter build ios --simulator --no-codesign --no-pub
 ```
 
-在 iPhone 上安装和播放需要另行构建真机版本，并使用有效的签名和描述文件。
+`build/ios/iphonesimulator/Runner.app` 供与编译架构匹配的 iOS 模拟器使用。在 iPhone 上安装和播放需要另行构建真机版本，并使用有效的签名和描述文件。
+
+## GitHub Actions 构建
+
+**Flutter Android and Linux builds** 与 **Flutter iOS simulator build** 在 PR 指向 `main` 或推送 `main` 时构建。工作流进入默认分支后，也可从 Actions 手动运行。Android 和 Linux job 先按 `pubspec.lock` 安装依赖，再执行上面的静态检查、测试和各自构建命令。iOS job 在 Intel macOS runner 上按锁文件安装依赖并执行无签名模拟器编译。
+
+打开对应的 Actions 运行，在页面底部的 **Artifacts** 下载构建输出。
+
+| Artifact | 下载内容 |
+| --- | --- |
+| `tvbox-flutter-android-arm64-v8a` | `app-arm64-v8a-release.apk`，debug 签名 |
+| `tvbox-flutter-android-x86_64` | `app-x86_64-release.apk`，debug 签名 |
+| `tvbox-flutter-linux-x64` | `tvbox-flutter-linux-x64.tar.gz`，包含完整的 `bundle/` |
+| `tvbox-flutter-ios-simulator-x86_64` | `tvbox-flutter-ios-simulator-x86_64.tar.gz`，内含仅供 x86_64 iOS 模拟器运行的无签名 `Runner.app` |
 
 ## Android 本地 HTTPS 媒体验收 fixture
 

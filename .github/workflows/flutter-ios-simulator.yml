@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -24,8 +26,21 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Resolve Flutter packages
-        run: flutter pub get
+      - name: Resolve locked Flutter packages
+        run: flutter pub get --enforce-lockfile
 
       - name: Build iOS simulator app without signing
-        run: flutter build ios --simulator --no-codesign
+        run: flutter build ios --simulator --no-codesign --no-pub
+
+      - name: Archive iOS simulator app
+        run: |
+          test -x build/ios/iphonesimulator/Runner.app/Runner
+          tar -czf tvbox-flutter-ios-simulator-x86_64.tar.gz \
+            -C build/ios/iphonesimulator Runner.app
+
+      - name: Upload iOS simulator app
+        uses: actions/upload-artifact@v4
+        with:
+          name: tvbox-flutter-ios-simulator-x86_64
+          path: tvbox-flutter-ios-simulator-x86_64.tar.gz
+          if-no-files-found: error
