@@ -45,6 +45,28 @@ jobs:
           flutter analyze --no-pub
           flutter test --no-pub
 
+      - name: Prefer Maven Central for Flutter Kotlin plugins
+        run: |
+          gradle_init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$gradle_init_dir"
+          cat > "$gradle_init_dir/flutter-kotlin-central.gradle" <<'GRADLE'
+          def flutterGradle = new File(System.getenv('FLUTTER_ROOT'), 'packages/flutter_tools/gradle').canonicalFile
+          gradle.beforeSettings { settings ->
+              if (settings.settingsDir.canonicalFile == flutterGradle) {
+                  settings.pluginManagement.repositories {
+                      maven {
+                          url = 'https://repo1.maven.org/maven2/'
+                          content {
+                              includeGroup('org.jetbrains.kotlin')
+                              includeGroup('org.jetbrains.kotlin.jvm')
+                          }
+                      }
+                      gradlePluginPortal()
+                  }
+              }
+          }
+          GRADLE
+
       - name: Build Android release APKs
         run: flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64,android-x64
 
