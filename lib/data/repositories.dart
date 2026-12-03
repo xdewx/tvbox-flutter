@@ -37,15 +37,14 @@ class LocalSourceRepository implements SourceRepository {
     Uri uri, {
     bool allowUntrustedCertificate = false,
   }) async {
-    if (uri.scheme != 'https' ||
-        !uri.hasAuthority ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
-      throw const FormatException('配置导入只允许 HTTPS 地址');
+    if (!_isConfigurationUrl(uri)) {
+      throw const FormatException('请输入有效且不含凭证的 HTTP 或 HTTPS 配置 URL');
     }
 
     final client = HttpClient();
-    if (allowUntrustedCertificate) {
+    final useCertificateException =
+        allowUntrustedCertificate && uri.isScheme('https');
+    if (useCertificateException) {
       final expectedHost = uri.host;
       final expectedPort = uri.port;
       client.badCertificateCallback = (_, host, port) =>
@@ -69,14 +68,14 @@ class LocalSourceRepository implements SourceRepository {
           if (location == null) {
             throw const HttpException('配置服务器返回了无效重定向');
           }
-          final redirectUri = requestUri.resolve(location);
-          if (!_sameOrigin(uri, redirectUri)) {
-            throw const HttpException('配置请求拒绝跨源重定向');
-          }
-          if (allowUntrustedCertificate) {
+          if (useCertificateException) {
             throw const HttpException(
               '证书例外只对输入的配置 URL 生效，不跟随重定向；请改用最终 HTTPS URL。',
             );
+          }
+          final redirectUri = requestUri.resolve(location);
+          if (!_isConfigurationUrl(redirectUri)) {
+            throw const HttpException('配置服务器返回了无效重定向');
           }
           if (redirects >= 5) {
             throw const HttpException('配置请求重定向次数过多');
@@ -102,11 +101,10 @@ class LocalSourceRepository implements SourceRepository {
     }
   }
 
-  bool _sameOrigin(Uri expected, Uri actual) =>
-      actual.scheme == 'https' &&
-      actual.userInfo.isEmpty &&
-      actual.host == expected.host &&
-      actual.port == expected.port;
+  bool _isConfigurationUrl(Uri uri) =>
+      (uri.isScheme('http') || uri.isScheme('https')) &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
 }
 
 class TvboxJsonCatalogRepository
@@ -227,7 +225,7 @@ class TvboxJsonCatalogRepository
 
   @override
   Future<List<Category>> categories(SourceConfig source) async {
-    if (source.type == 3) {
+    if (source.is51cgV4) {
       final document = await _fetch51cg('/');
       final navbar = document.querySelector('nav.navbar');
       final seen = <String>{};
@@ -262,7 +260,7 @@ class TvboxJsonCatalogRepository
     int page = 1,
     String? query,
   }) async {
-    if (source.type == 3) {
+    if (source.is51cgV4) {
       final path = query != null && query.trim().isNotEmpty
           ? _searchPath51cg(query)
           : categoryId.isEmpty
@@ -304,7 +302,7 @@ class TvboxJsonCatalogRepository
 
   @override
   Future<MediaItem> detail(SourceConfig source, MediaItem item) async {
-    if (source.type == 3) {
+    if (source.is51cgV4) {
       final document = await _detail51cg(item);
       final playerTag = document.querySelector('.dplayer[data-config]');
       final rawConfig = playerTag?.attributes['data-config'] ?? '';
@@ -349,7 +347,7 @@ class TvboxJsonCatalogRepository
     MediaItem item,
     String episode,
   ) async {
-    if (source.type == 3) {
+    if (source.is51cgV4) {
       final details = item.playUrl.isEmpty ? await detail(source, item) : item;
       final media = details.playUrl.split(r'$').last;
       final uri = Uri.tryParse(media);
