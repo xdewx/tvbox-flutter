@@ -18,9 +18,6 @@ class SourceConfig {
   final bool searchable;
   final List<Category> categories;
 
-  bool get is51cgV4 =>
-      type == 3 && key == '51cg' && api.path.endsWith('/51cg-v4.js');
-
   factory SourceConfig.fromJson(Map<String, dynamic> json) {
     final source = _tryFromJson(json);
     if (source == null) {

@@ -144,6 +144,11 @@ class TvboxJsonCatalogRepository
     return const [];
   }
 
+  static bool _matches51cgV4(SourceConfig source) =>
+      source.type == 3 &&
+      source.key == '51cg' &&
+      source.api.path.endsWith('/51cg-v4.js');
+
   Uri _safe51cgPath(String path) {
     final valid =
         path == '/' ||
@@ -225,7 +230,7 @@ class TvboxJsonCatalogRepository
 
   @override
   Future<List<Category>> categories(SourceConfig source) async {
-    if (source.is51cgV4) {
+    if (_matches51cgV4(source)) {
       final document = await _fetch51cg('/');
       final navbar = document.querySelector('nav.navbar');
       final seen = <String>{};
@@ -260,7 +265,7 @@ class TvboxJsonCatalogRepository
     int page = 1,
     String? query,
   }) async {
-    if (source.is51cgV4) {
+    if (_matches51cgV4(source)) {
       final path = query != null && query.trim().isNotEmpty
           ? _searchPath51cg(query)
           : categoryId.isEmpty
@@ -302,7 +307,7 @@ class TvboxJsonCatalogRepository
 
   @override
   Future<MediaItem> detail(SourceConfig source, MediaItem item) async {
-    if (source.is51cgV4) {
+    if (_matches51cgV4(source)) {
       final document = await _detail51cg(item);
       final playerTag = document.querySelector('.dplayer[data-config]');
       final rawConfig = playerTag?.attributes['data-config'] ?? '';
@@ -347,7 +352,7 @@ class TvboxJsonCatalogRepository
     MediaItem item,
     String episode,
   ) async {
-    if (source.is51cgV4) {
+    if (_matches51cgV4(source)) {
       final details = item.playUrl.isEmpty ? await detail(source, item) : item;
       final media = details.playUrl.split(r'$').last;
       final uri = Uri.tryParse(media);
