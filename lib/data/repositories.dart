@@ -2,8 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
-import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html_parser;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:synchronized/synchronized.dart';
@@ -109,8 +107,6 @@ class LocalSourceRepository implements SourceRepository {
 
 class TvboxJsonCatalogRepository
     implements CatalogRepository, PlaybackResolver {
-  static final Uri _cgHost = Uri.https('51cg1.com');
-  static const int _maxItems = 40;
   final http.Client _client;
   TvboxJsonCatalogRepository([http.Client? client])
     : _client = client ?? http.Client();
@@ -118,9 +114,33 @@ class TvboxJsonCatalogRepository
   Future<Map<String, dynamic>> _get(
     SourceConfig source,
     Map<String, String> query,
+  ) => source.type == 3
+      ? _getType3(source.api, query)
+      : _getJson(source.api, query);
+
+  Future<Map<String, dynamic>> _getType3(
+    Uri api,
+    Map<String, String> query,
   ) async {
-    final uri = source.api.replace(
-      queryParameters: {...source.api.queryParameters, ...query},
+    const unsupported = FormatException(
+      '当前仅支持提供 HTTP 或 HTTPS JSON API 的 type=3 源',
+    );
+    if (api.host.isEmpty || !(api.isScheme('http') || api.isScheme('https'))) {
+      throw unsupported;
+    }
+    try {
+      return await _getJson(api, query);
+    } on FormatException {
+      throw unsupported;
+    }
+  }
+
+  Future<Map<String, dynamic>> _getJson(
+    Uri api,
+    Map<String, String> query,
+  ) async {
+    final uri = api.replace(
+      queryParameters: {...api.queryParameters, ...query},
     );
     final response = await _client
         .get(uri)
@@ -144,106 +164,8 @@ class TvboxJsonCatalogRepository
     return const [];
   }
 
-  static bool _matches51cgV4(SourceConfig source) =>
-      source.type == 3 &&
-      source.key == '51cg' &&
-      source.api.path.endsWith('/51cg-v4.js');
-
-  Uri _safe51cgPath(String path) {
-    final valid =
-        path == '/' ||
-        RegExp(r'^/\?s=[A-Za-z0-9._~%-]{1,750}$').hasMatch(path) ||
-        RegExp(r'^/search/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+/$')
-            .hasMatch(path) ||
-        RegExp(r'^/archives/[A-Za-z0-9_-]+/?$').hasMatch(path) ||
-        RegExp(r'^/category/[A-Za-z0-9_-]+(?:/[1-9][0-9]*)?/?$').hasMatch(path);
-    if (!valid || path.length > 800) {
-      throw const FormatException('51cg 请求路径不符合允许范围');
-    }
-    return _cgHost.resolve(path);
-  }
-
-  Future<dom.Document> _fetch51cg(String path) async {
-    final response = await _client
-        .get(_safe51cgPath(path), headers: const {'User-Agent': 'Mozilla/5.0'})
-        .timeout(const Duration(seconds: 7));
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw HttpException('51cg 请求失败（HTTP ${response.statusCode}）');
-    }
-    if (response.bodyBytes.length > 2000000) {
-      throw const FormatException('51cg 页面超过大小限制');
-    }
-    return html_parser.parse(utf8.decode(response.bodyBytes));
-  }
-
-  String? _categoryPath(String href) {
-    final uri = Uri.tryParse(href);
-    final path = uri?.hasAuthority == true ? uri!.path : href;
-    final match = RegExp(r'^/category/[A-Za-z0-9_-]+/?$').firstMatch(path);
-    return match == null
-        ? null
-        : '${match.group(0)!.replaceFirst(RegExp(r'/$'), '')}/';
-  }
-
-  List<MediaItem> _cards51cg(dom.Document document) {
-    final results = <MediaItem>[];
-    for (final article in document.querySelectorAll('article')) {
-      if (results.length >= _maxItems) break;
-      final title =
-          article.querySelector('.post-card-title')?.text.trim() ?? '';
-      final href = article
-          .querySelector('a[href*="/archives/"]')
-          ?.attributes['href'];
-      if (title.isEmpty || href == null) continue;
-      final uri = Uri.tryParse(href);
-      final path = uri?.hasAuthority == true ? uri!.path : href;
-      if (!RegExp(r'^/archives/[A-Za-z0-9_-]+/?$').hasMatch(path)) continue;
-      results.add(MediaItem(id: path, title: title));
-    }
-    return results;
-  }
-
-  String _searchPath51cg(String query) {
-    final value = String.fromCharCodes(query.trim().runes.take(80));
-    if (value.isEmpty) return '/';
-    final encoded = Uri.encodeComponent(value)
-        .replaceAll('!', '%21')
-        .replaceAll("'", '%27')
-        .replaceAll('(', '%28')
-        .replaceAll(')', '%29')
-        .replaceAll('*', '%2A');
-    if (RegExp(r'^\.{1,2}$').hasMatch(value) ||
-        value.contains('/') ||
-        value.contains('\\')) {
-      return '/?s=$encoded';
-    }
-    return '/search/$encoded/';
-  }
-
-  Future<dom.Document> _detail51cg(MediaItem item) async {
-    final path = item.id;
-    if (!RegExp(r'^/archives/[A-Za-z0-9_-]+/?$').hasMatch(path)) {
-      throw const FormatException('51cg 条目路径无效');
-    }
-    return _fetch51cg(path);
-  }
-
   @override
   Future<List<Category>> categories(SourceConfig source) async {
-    if (_matches51cgV4(source)) {
-      final document = await _fetch51cg('/');
-      final navbar = document.querySelector('nav.navbar');
-      final seen = <String>{};
-      return (navbar?.querySelectorAll('a[href]') ?? const <dom.Element>[])
-          .map((anchor) {
-            final id = _categoryPath(anchor.attributes['href'] ?? '');
-            final name = anchor.text.trim();
-            if (id == null || name.isEmpty || !seen.add(id)) return null;
-            return Category(id: id, name: name);
-          })
-          .whereType<Category>()
-          .toList();
-    }
     final data = await _get(source, {'ac': 'list'});
     final rows = data['class'] is List ? data['class'] as List : _rows(data);
     return rows
@@ -265,25 +187,6 @@ class TvboxJsonCatalogRepository
     int page = 1,
     String? query,
   }) async {
-    if (_matches51cgV4(source)) {
-      final path = query != null && query.trim().isNotEmpty
-          ? _searchPath51cg(query)
-          : categoryId.isEmpty
-          ? '/'
-          : _categoryPath(categoryId) ?? '/';
-      final document = await _fetch51cg(path);
-      final prefix = categoryId.isEmpty ? '/page/' : _categoryPath(categoryId)!;
-      final pagePath = page <= 1
-          ? path
-          : categoryId.isEmpty
-          ? '/page/$page/'
-          : '$prefix$page/';
-      final pageDocument = pagePath == path
-          ? document
-          : await _fetch51cg(pagePath);
-      final cards = _cards51cg(pageDocument);
-      return cards;
-    }
     final params = <String, String>{'ac': 'list', 'pg': '$page'};
     if (categoryId.isNotEmpty) params['t'] = categoryId;
     if (query != null && query.trim().isNotEmpty) {
@@ -307,32 +210,6 @@ class TvboxJsonCatalogRepository
 
   @override
   Future<MediaItem> detail(SourceConfig source, MediaItem item) async {
-    if (_matches51cgV4(source)) {
-      final document = await _detail51cg(item);
-      final playerTag = document.querySelector('.dplayer[data-config]');
-      final rawConfig = playerTag?.attributes['data-config'] ?? '';
-      if (rawConfig.isEmpty || rawConfig.length > 100000) {
-        throw const FormatException('51cg 页面没有有效播放配置');
-      }
-      final config = jsonDecode(rawConfig);
-      final media =
-          config is Map<String, dynamic> &&
-              config['video'] is Map<String, dynamic>
-          ? '${(config['video'] as Map<String, dynamic>)['url'] ?? ''}'
-          : '';
-      final mediaUri = Uri.tryParse(media);
-      if (mediaUri == null ||
-          mediaUri.scheme != 'https' ||
-          !mediaUri.path.toLowerCase().endsWith('.m3u8')) {
-        throw const FormatException('51cg 页面没有 HTTPS HLS 播放地址');
-      }
-      final title = document.querySelector('.post-card-title')?.text.trim();
-      return MediaItem(
-        id: item.id,
-        title: title?.isNotEmpty == true ? title! : item.title,
-        playUrl: '播放\$$media',
-      );
-    }
     final rows = _rows(await _get(source, {'ac': 'detail', 'ids': item.id}));
     if (rows.isEmpty) throw const FormatException('没有找到媒体详情');
     final row = rows.first as Map<String, dynamic>;
@@ -352,17 +229,6 @@ class TvboxJsonCatalogRepository
     MediaItem item,
     String episode,
   ) async {
-    if (_matches51cgV4(source)) {
-      final details = item.playUrl.isEmpty ? await detail(source, item) : item;
-      final media = details.playUrl.split(r'$').last;
-      final uri = Uri.tryParse(media);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          !uri.path.toLowerCase().endsWith('.m3u8')) {
-        throw const FormatException('51cg 页面没有 HTTPS HLS 播放地址');
-      }
-      return PlaybackAddress(uri: uri);
-    }
     final details = item.playUrl.isEmpty ? await detail(source, item) : item;
     final episodes = details.playUrl
         .split('#')
@@ -378,6 +244,9 @@ class TvboxJsonCatalogRepository
     final playUrl = separator >= 0
         ? episodeEntry.substring(separator + 1)
         : episodeEntry;
+    if (playUrl.trim().isEmpty) {
+      throw const FormatException('该条目没有播放地址');
+    }
     final uri = Uri.tryParse(playUrl);
     final resolved = uri == null ? null : source.api.resolveUri(uri);
     if (resolved == null || resolved.scheme != 'https') {
