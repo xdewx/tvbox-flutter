@@ -80,19 +80,18 @@ void main() {
       );
     });
 
-    test('accepts Android IPA-366 51cg v4 source contract', () {
+    test('accepts sources with different integer types', () {
       final catalog = SourceCatalog.fromJson('''
         {"sites":[
-          {"key":"51cg","name":"51cg（用户自选）","type":3,
-           "api":"https://lgs-rustfs.self-hosted.top/tvbox/sources/51cg-v4.js",
-           "searchable":1,"quickSearch":1,"filterable":0},
+          {"key":"script","name":"Script source","type":3,
+           "api":"https://catalog.example/provider.js","searchable":1},
           {"key":"xml","type":0,"api":"https://example.com/xml"},
           {"key":"custom","type":99,"api":"https://example.com/custom"}
         ]}
       ''');
 
       expect(catalog.sources.map((source) => source.type), [3, 0, 99]);
-      expect(catalog.sources.first.key, '51cg');
+      expect(catalog.sources.first.key, 'script');
       expect(catalog.sources.first.searchable, isTrue);
     });
 
@@ -192,120 +191,183 @@ void main() {
       }
     });
 
-    test(
-      'uses the configured HTTP JSON API for a non-51cg type=3 source',
-      () async {
-        final source = SourceCatalog.fromJson('''
-        {"sites":[{"key":"custom","type":3,
-          "api":"http://catalog.example:8080/api.php"}]}
-      ''').sources.single;
-        final client = MockClient((request) async {
-          if (request.url.toString() !=
-              'http://catalog.example:8080/api.php?ac=list') {
-            return http.Response('Unexpected API URL', 404);
-          }
-          return http.Response(
+    test('imports and uses two configured type=3 JSON APIs', () async {
+      SharedPreferences.setMockInitialValues({});
+      await LocalSourceRepository().importConfiguration('''
+        {"sites":[
+          {"key":"51cg","type":3,
+           "api":"https://catalog-a.example/51cg-v4.js?profile=alpha"},
+          {"key":"other","type":3,
+           "api":"http://catalog-b.example:8080/api.php?profile=beta"}
+        ]}
+      ''');
+      await (await SharedPreferences.getInstance()).reload();
+
+      final sources = await LocalSourceRepository().listSources();
+      expect(sources.map((source) => source.type), [3, 3]);
+      expect(sources.map((source) => source.api.toString()), [
+        'https://catalog-a.example/51cg-v4.js?profile=alpha',
+        'http://catalog-b.example:8080/api.php?profile=beta',
+      ]);
+
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        final query = request.url.queryParameters;
+        return switch (query['ac']) {
+          'list' when !query.containsKey('pg') => http.Response(
             '{"class":[{"type_id":7,"type_name":"Fixture category"}]}',
             200,
-          );
-        });
-        addTearDown(client.close);
-
-        final categories = await TvboxJsonCatalogRepository(client)
-            .categories(source);
-
-        expect(categories.single.name, 'Fixture category');
-      },
-    );
-
-    test(
-      'maps 51cg categories, article cards, and HLS detail contract',
-      () async {
-        final source = SourceCatalog.fromJson('''
-        {"sites":[{"key":"51cg","type":3,
-          "api":"https://cdn.example/config/51cg-v4.js","searchable":1}]}
-      ''').sources.single;
-        final client = MockClient((request) async {
-          if (request.url.path == '/') {
-            return http.Response.bytes(
-              utf8.encode('''
-            <nav class="navbar"><a href="/category/movies/">电影</a></nav>
-            <article><h2 class="post-card-title">Fixture Title</h2>
-              <a href="/archives/fixture-1/"></a></article>
-          '''),
-              200,
-              headers: {'content-type': 'text/html; charset=utf-8'},
-            );
-          }
-          if (request.url.path == '/category/movies/') {
-            return http.Response.bytes(
-              utf8.encode('''
-            <article><h2 class="post-card-title">Fixture Title</h2>
-              <a href="https://51cg1.com/archives/fixture-1/"></a></article>
-          '''),
-              200,
-              headers: {'content-type': 'text/html; charset=utf-8'},
-            );
-          }
-          if (request.url.path == '/archives/fixture-1/') {
-            return http.Response.bytes(
-              utf8.encode('''
-            <h1 class="post-card-title">Fixture Detail</h1>
-            <div class="dplayer" data-config='{"video":{"url":"https://media.example/video/index.m3u8"}}'></div>
-          '''),
-              200,
-              headers: {'content-type': 'text/html; charset=utf-8'},
-            );
-          }
-          return http.Response('Not found', 404);
-        });
-        addTearDown(client.close);
-        final repository = TvboxJsonCatalogRepository(client);
-
-        final categories = await repository.categories(source);
-        expect(categories, hasLength(1));
-        expect(categories.single.id, '/category/movies/');
-        expect(categories.single.name, '电影');
-        final items = await repository.items(
-          source,
-          categoryId: '/category/movies/',
-        );
-        expect(items.single.id, '/archives/fixture-1/');
-        expect(items.single.title, 'Fixture Title');
-        final detail = await repository.detail(source, items.single);
-        expect(detail.title, 'Fixture Detail');
-        expect(
-          (await repository.resolve(source, detail, '')).uri,
-          Uri.https('media.example', '/video/index.m3u8'),
-        );
-      },
-    );
-
-    test('maps a 51cg search query to fixture article cards', () async {
-      final source = SourceCatalog.fromJson('''
-        {"sites":[{"key":"51cg","type":3,
-          "api":"https://cdn.example/config/51cg-v4.js","searchable":1}]}
-      ''').sources.single;
-      final client = MockClient((request) async {
-        expect(request.url.host, '51cg1.com');
-        expect(request.url.path, '/search/fixture/');
-        return http.Response.bytes(
-          utf8.encode('''
-            <article><h2 class="post-card-title">Search Fixture Article</h2>
-              <a href="/archives/search-fixture-1/"></a></article>
-          '''),
-          200,
-          headers: {'content-type': 'text/html; charset=utf-8'},
-        );
+          ),
+          'list' => http.Response(
+            '{"list":[{"vod_id":42,"vod_name":"Fixture video"}]}',
+            200,
+          ),
+          'detail' => http.Response(
+            jsonEncode({
+              'list': [
+                {
+                  'vod_name': 'Fixture detail',
+                  'vod_play_url': request.url.host == 'catalog-a.example'
+                      ? r'播放$/videos/alpha.mp4'
+                      : r'播放$https://media-b.example/videos/beta.m3u8',
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+          _ => http.Response('Unexpected API action', 400),
+        };
       });
       addTearDown(client.close);
       final repository = TvboxJsonCatalogRepository(client);
 
-      final results = await repository.items(source, query: 'fixture');
+      final playbackUrls = <Uri>[];
+      for (final source in sources) {
+        final category = (await repository.categories(source)).single;
+        expect(category.id, '7');
+        final items = await repository.items(
+          source,
+          categoryId: category.id,
+          query: 'fixture',
+        );
+        expect(items.single.id, '42');
+        final detail = await repository.detail(source, items.single);
+        expect(detail.title, 'Fixture detail');
+        playbackUrls.add((await repository.resolve(source, detail, '播放')).uri);
+      }
+      expect(playbackUrls, [
+        Uri.https('catalog-a.example', '/videos/alpha.mp4'),
+        Uri.https('media-b.example', '/videos/beta.m3u8'),
+      ]);
+      expect(requests.map((uri) => uri.toString()), [
+        'https://catalog-a.example/51cg-v4.js?profile=alpha&ac=list',
+        'https://catalog-a.example/51cg-v4.js?profile=alpha&ac=list&pg=1&t=7&wd=fixture',
+        'https://catalog-a.example/51cg-v4.js?profile=alpha&ac=detail&ids=42',
+        'http://catalog-b.example:8080/api.php?profile=beta&ac=list',
+        'http://catalog-b.example:8080/api.php?profile=beta&ac=list&pg=1&t=7&wd=fixture',
+        'http://catalog-b.example:8080/api.php?profile=beta&ac=detail&ids=42',
+      ]);
+    });
 
-      expect(results, hasLength(1));
-      expect(results.single.id, '/archives/search-fixture-1/');
-      expect(results.single.title, 'Search Fixture Article');
+    final missingPlaybackUrl = throwsA(
+      isA<FormatException>().having(
+        (error) => error.message,
+        'message',
+        contains('没有播放地址'),
+      ),
+    );
+
+    test('rejects blank and resolves relative episode URLs', () async {
+      final source = SourceConfig(
+        key: 'fixture',
+        name: 'Fixture',
+        type: 3,
+        api: Uri.https('catalog.example', '/api/catalog'),
+      );
+      final client = MockClient(
+        (_) async => fail('Unexpected catalog request'),
+      );
+      addTearDown(client.close);
+      final repository = TvboxJsonCatalogRepository(client);
+      const episodes = r'EP1$/media/ep1.m3u8#EP2$';
+
+      for (final address in ['', ' \t ']) {
+        final item = MediaItem(
+          id: '42',
+          title: 'Fixture',
+          playUrl: '$episodes$address',
+        );
+        await expectLater(
+          repository.resolve(source, item, 'EP2'),
+          missingPlaybackUrl,
+        );
+        expect(
+          (await repository.resolve(source, item, 'EP1')).uri,
+          Uri.https('catalog.example', '/media/ep1.m3u8'),
+        );
+      }
+    });
+
+    test('rejects detail without a playback URL', () async {
+      final source = SourceConfig(
+        key: 'fixture',
+        name: 'Fixture',
+        api: Uri.https('catalog.example', '/api/catalog'),
+      );
+      final client = MockClient((request) async {
+        expect(
+          request.url,
+          Uri.https('catalog.example', '/api/catalog', {
+            'ac': 'detail',
+            'ids': '42',
+          }),
+        );
+        return http.Response(
+          '{"list":[{"vod_id":42,"vod_name":"Fixture"}]}',
+          200,
+        );
+      });
+      addTearDown(client.close);
+
+      await expectLater(
+        TvboxJsonCatalogRepository(client)
+            .resolve(source, const MediaItem(id: '42', title: 'Fixture'), ''),
+        missingPlaybackUrl,
+      );
+    });
+
+    test('reports type=3 sources that require a script handler', () async {
+      final sources = SourceCatalog.fromJson('''
+        {"sites":[
+          {"key":"spider","type":3,"api":"csp_Custom"},
+          {"key":"script","type":3,"api":"https://scripts.example/provider.js"}
+        ]}
+      ''').sources;
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('export default {};', 200);
+      });
+      addTearDown(client.close);
+      final repository = TvboxJsonCatalogRepository(client);
+
+      for (final source in sources) {
+        await expectLater(
+          repository.categories(source),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('type=3'),
+            ),
+          ),
+        );
+      }
+      expect(requests, [
+        Uri.https('scripts.example', '/provider.js', {'ac': 'list'}),
+      ]);
     });
   });
 }
